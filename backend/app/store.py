@@ -9,6 +9,9 @@ import sqlite3
 
 from app.seed import SEED_ROWS
 
+# 工作台内部暂存模块，不进入通用业务模块清单与运营概览。
+INTERNAL_MODULES = {"intake"}
+
 
 class Store:
     def __init__(self):
@@ -31,17 +34,20 @@ class Store:
         return sqlite3.connect(self.path, timeout=10)
 
     @contextmanager
-    def edit(self, module):
+    def edit(self, module, *extra_modules):
+        """打开写事务；传入多个模块时，它们在同一事务内一起提交或一起回滚。"""
+        names = (module, *extra_modules)
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            snapshots = {name: self.read(db, name) for name in names}
+            token = self.active.set((db, names, snapshots))
             try:
                 yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                for name in names:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(snapshots[name], ensure_ascii=False), name),
+                    )
             finally:
                 self.active.reset(token)
 
@@ -55,11 +61,25 @@ class Store:
     def module_names(self):
         return sorted(SEED_ROWS)
 
+    def reset(self):
+        """测试辅助：清空全部模块并恢复为种子数据。"""
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM modules")
+            db.executemany(
+                "INSERT INTO modules VALUES (?,?)",
+                [
+                    (name, json.dumps(rows, ensure_ascii=False))
+                    for name, rows in SEED_ROWS.items()
+                ],
+            )
+
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, _names, snapshots = active
+            if module in snapshots:
+                return snapshots[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 
@@ -72,6 +92,8 @@ class Store:
             for key, encoded in db.execute(
                 "SELECT name, records FROM modules ORDER BY name"
             ):
+                if key in INTERNAL_MODULES:
+                    continue
                 rows = json.loads(encoded)
                 modules.append(
                     dict(

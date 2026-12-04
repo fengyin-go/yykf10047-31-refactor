@@ -11,13 +11,16 @@
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
+│   ├── src/views/DeviationWorkbench.vue 偏差工作台（复核件领取/确认/退回）
 │   ├── src/data/modules.ts              18个业务模块配置
 │   ├── src/api/              统一请求封装
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/intake.py    偏差工作台专用受理接口
+│   ├── app/services/intake.py   观测/废液共用的偏差资料核对与受理流程
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
-│   ├── app/services/base.py     共享服务骨架
+│   ├── app/services/base.py     共享服务骨架（含领域拒绝回滚）
 │   └── app/store.py          内存数据仓库与示例数据
 ├── .gitignore
 └── docker-compose.yml
@@ -77,3 +80,20 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 偏差受理共用流程
+
+观测记录与废液处理的偏差资料核对收拢在 `app/services/intake.py`，两边不再各写一遍：
+
+- 观测登记：观测时间、仪器校准日期必须是合法 `YYYY-MM-DD`（数字等不可解析值会让整笔登记回滚）；
+  校准日期早于观测时间时生成**观测来源复核件**。找不到对应仪器资料时维持原口径，不构造偏差。
+- 废液登记：产生日期距今超过 30 天时生成**废液来源复核件**；原日期不能解析时草稿照常保存，仅不进入受理。
+- 复核件存放在内部 `intake` 暂存模块（不进运营概览，也不走通用资源路由），由
+  `/api/intake/reviews` 提供查询、领取（claim）、偏差确认（confirm）、退回更正（return）。
+- 两类复核件的日期凭证字段刻意不同（观测用「判定校准日期」，废液用「产生日期/间隔天数」），
+  构造入口即拒绝跨来源凭证；每件都带原始登记快照，可回查实际用于判断的日期。
+- 领取时按归属班组校验并固化领件凭证；之后仪器期限更正，确认环节会对照原凭证说明
+  「可办」还是「送回重核」，未成立时不写正式偏差台账。
+- 确认动作按状态幂等：回包中断后重试只回放既有结果，同一候选不会确认两次。
+- 处置结果回写观测复核清单（`受理状态/退回原因`）与废液处置台账（`受理状态/偏差编号`），
+  观测、废液、偏差各自原有的登记与确认动作保持不变。

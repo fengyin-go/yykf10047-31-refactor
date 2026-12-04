@@ -6,6 +6,18 @@ from typing import Any
 from app.store import store
 
 
+class DomainRejected(Exception):
+    """领域校验拒绝登记：登记动作整体回滚，接口仍按原契约返回 ok=False。"""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+class RejectionMessage(str):
+    """领域拒绝回执；仍是普通字符串，路由据此跳过「缺少必填字段」前缀。"""
+
+
 class BaseModuleService:
     MODULE = ""
     ENTITY = ""
@@ -15,6 +27,8 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 登记时需要在同一事务内联动写入的其他模块（如偏差受理暂存区）。
+    EXTRA_MODULES: tuple[str, ...] = ()
 
     def list_entries(
         self,
@@ -45,8 +59,12 @@ class BaseModuleService:
         return store.find(self.MODULE, entry_id)
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
-        with store.edit(self.MODULE):
-            return self._create_entry(values)
+        try:
+            with store.edit(self.MODULE, *self.EXTRA_MODULES):
+                return self._create_entry(values)
+        except DomainRejected as rejected:
+            # 事务随上下文管理器整体回滚，登记件与受理复核件都不会落库。
+            return None, [RejectionMessage(rejected.message)]
 
     def _create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         missing = [

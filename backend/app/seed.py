@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import Any
 
 SEED_ROWS: dict[str, list[dict[str, Any]]] = {
+    # 偏差工作台的复核件暂存区：不进入通用模块清单，由 /api/intake 专用路由受理。
+    "intake": [],
     "project": [{'id': 1,
   'status': '草稿',
   'pending': True,
